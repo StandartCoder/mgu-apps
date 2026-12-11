@@ -1,0 +1,50 @@
+{
+  "id": "burbles",
+  "title": "Burbles",
+  "description": "Exhaust pops when you lift off in Sport or XtraBoost, over Active Sound Design: in the CarPlay music on every speaker, or on the centre speaker without it",
+  "version": "0.1.0",
+  "vendor": "custom",
+  "loggingId": "BURB",
+  "iconGlyph": "engine",
+  "autostart": true,
+  "mguHmi": ["ID7"],
+  "requires": { "burbles-audiod": "0.1.0" },
+  "signals": {
+    "de.bmw.infotainment.vehicle.CDS": {
+      "statusEngineSpeed2": "rs"
+    },
+    "de.bmw.infotainment.vehicle.Vehicle2": {
+      "statusCarSpeed2": "rs"
+    },
+    "de.bmw.infotainment.drivingexcitement.FES": {
+      "statusActualValueTorque2": "rs",
+      "statusFESVehicleDynamicSwitchHMI": "rs"
+    },
+    "org.genivi.am.commandinterface.CommandControl": {
+      "_instances": "1",
+      "_methods": ["connect", "disconnect", "getListMainConnections", "getListMainSources", "getListMainSinks"]
+    }
+  },
+  "screens": [
+    {
+      "name": "MAIN",
+      "kind": "menu",
+      "title": "Burbles",
+      "settings": true,
+      "items": [
+        ["twocol", "ROW_SOUND", "Sound"],
+        ["twocol", "ROW_MODE", "Drive mode"]
+      ]
+    }
+  ],
+  "settings": [
+    {"key": "enabled", "label": "Burbles", "type": "bool", "default": true},
+    {"key": "activeIn", "label": "Pops in", "type": "choice", "default": "sport",
+     "options": [["sport", "Sport and XtraBoost"], ["boost", "XtraBoost only"]]},
+    {"key": "volume", "label": "Volume", "type": "number", "unit": "%", "default": 75, "steps": [25, 50, 75, 100]},
+    {"key": "length", "label": "Burble length", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2]},
+    {"key": "density", "label": "Pops", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2]},
+    {"key": "fallback", "label": "No CarPlay music: centre speaker (lowers other audio)", "type": "bool", "default": true},
+    {"key": "demo", "label": "Demo data", "type": "choice", "default": "off", "hidden": true, "options": [["off", "Never"]]}
+  ]
+}

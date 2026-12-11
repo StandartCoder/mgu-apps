@@ -1,0 +1,24 @@
+# burbles-audiod: Burbles' exhaust pops on the car's speakers (tools/burbles-audiod, installed from the Store).
+[Unit]
+Description=Burbles audio: exhaust pops into CarPlay's music or on the announcement channel
+After=oapcontroller.service
+RequiresMountsFor=/var/opt
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# root: CarPlay's ring buffer in /dev/shm and the SmartX channels. The group is the apps' own, so the app reaches
+# the socket (0660) and nobody else does; player.py gives SmartX's lock file its proper owner itself.
+User=root
+Group=tm_oap_app
+UMask=0007
+RuntimeDirectory=burbles-audiod
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/node /var/opt/burbles-audiod/current/audiod.js
+Restart=always
+RestartSec=3
+# ahead of ordinary processes: a tick later than SmartX's 10-20 ms lead on CarPlay cuts a pop short
+Nice=-10
+
+[Install]
+WantedBy=oapcontroller.service
