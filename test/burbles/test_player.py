@@ -131,6 +131,49 @@ class PrepareLock(unittest.TestCase):
         say('mode %o -> %o' % (OTHER_MODE, stat.S_IMODE(os.stat(path).st_mode)))
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), player.LOCK_MODE)
 
+    def _planted(self, make):
+        """A file elsewhere at OTHER_MODE (as /etc/shadow would be) and make(target, lock) at the lock's name."""
+        target = os.path.join(tempfile.mkdtemp(prefix='elsewhere-'), 'secret')
+        os.close(os.open(target, os.O_CREAT | os.O_WRONLY, OTHER_MODE))
+        os.chmod(target, OTHER_MODE)
+        make(target, os.path.join(self.dir, LOCK_NAME))
+        return target
+
+    def _untouched(self, target):
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+        say('the file behind it: mode %o' % mode)
+        self.assertEqual(mode, OTHER_MODE)
+
+    def test_a_symlink_at_the_locks_name_is_not_followed(self):
+        target = self._planted(os.symlink)
+        with self.assertRaises(OSError) as e:
+            player.prepare_lock(DEVICE, self.dir)
+        say('symlink to %s: %s' % (target, e.exception))
+        self.assertEqual(e.exception.errno, errno.ELOOP)
+        self._untouched(target)
+
+    def test_a_hard_link_at_the_locks_name_is_refused(self):
+        target = self._planted(os.link)
+        with self.assertRaises(player.LockError) as e:
+            player.prepare_lock(DEVICE, self.dir)
+        say('hard link to %s: %s' % (target, e.exception))
+        self._untouched(target)
+
+    def test_a_fifo_at_the_locks_name_is_refused_and_never_waited_on(self):
+        fifo = os.path.join(self.dir, LOCK_NAME)
+        os.mkfifo(fifo)
+        with self.assertRaises(OSError) as e:
+            player.prepare_lock(DEVICE, self.dir)
+        say('no reader: %s' % e.exception)
+        self.assertEqual(e.exception.errno, errno.ENXIO)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            with self.assertRaises(player.LockError) as e:
+                player.prepare_lock(DEVICE, self.dir)
+            say('a reader holding it: %s' % e.exception)
+        finally:
+            os.close(reader)
+
     def test_refuses_a_device_that_is_not_smartx(self):
         with self.assertRaises(ValueError) as e:
             player.prepare_lock('plughw:0,0', self.dir)
