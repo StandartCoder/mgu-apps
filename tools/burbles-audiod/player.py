@@ -14,6 +14,7 @@ so the lock is created first, owned like /run/smartx, LOCK_MODE (pnda420/sounds 
 """
 import ctypes
 import os
+import stat
 import sys
 
 LIBASOUND = 'libasound.so.2'
@@ -28,11 +29,16 @@ LATENCY_US = 100000             # asked for; SmartX sets its own (3 periods of 1
 SMARTX_DIR = '/run/smartx'
 SMARTX_DEVICE = 'smartx:'
 LOCK_MODE = 0o660
+LOCK_OPEN = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 EXIT_OPEN = 2
 EXIT_FAILED = 3
 
 
 class AlsaError(Exception):
+    pass
+
+
+class LockError(Exception):
     pass
 
 
@@ -60,14 +66,24 @@ def check(lib, code, what):
 
 def prepare_lock(device, smartx_dir=SMARTX_DIR):
     """Creates SmartX's lock file for device ('[plug:]smartx:<channel>') before the channel opens, owned like
-    smartx_dir and LOCK_MODE. Returns its path."""
+    smartx_dir and LOCK_MODE. Returns its path.
+
+    Root changes the lock in a folder SmartX's user can write: through what it opened, never following a link there
+    (OSError ELOOP) or waiting on a FIFO without a reader (OSError ENXIO), and only a plain file with no other name
+    (LockError). Anything planted at the lock's name would otherwise hand the file behind it to that user."""
     if SMARTX_DEVICE not in device:
         raise ValueError('not a SmartX device: ' + device)
     lock = os.path.join(smartx_dir, 'smartx_%s_p.lock' % device.split(SMARTX_DEVICE, 1)[1])
     owner = os.stat(smartx_dir)
-    os.close(os.open(lock, os.O_CREAT | os.O_WRONLY, LOCK_MODE))
-    os.chown(lock, owner.st_uid, owner.st_gid)
-    os.chmod(lock, LOCK_MODE)
+    fd = os.open(lock, LOCK_OPEN, LOCK_MODE)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise LockError('%s is not a plain file of its own: mode %o, %d names' % (lock, st.st_mode, st.st_nlink))
+        os.fchown(fd, owner.st_uid, owner.st_gid)
+        os.fchmod(fd, LOCK_MODE)
+    finally:
+        os.close(fd)
     return lock
 
 
