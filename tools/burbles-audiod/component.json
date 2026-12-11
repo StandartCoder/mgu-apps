@@ -1,0 +1,21 @@
+{
+  "id": "burbles-audiod",
+  "kind": "tool",
+  "version": "0.1.0",
+  "title": "Burbles Audio",
+  "description": "Plays Burbles' exhaust pops on the car's speakers: added into CarPlay's music, or on the announcement channel while no CarPlay music plays",
+  "mguHmi": ["ID7"],
+  "files": [
+    { "path": "audiod.js", "mode": "0644" },
+    { "path": "ring.js", "mode": "0644" },
+    { "path": "burble_synth.js", "mode": "0644" },
+    { "path": "grains.js", "mode": "0644" },
+    { "path": "grains.json", "mode": "0644" },
+    { "path": "player.py", "mode": "0644" },
+    { "path": "NOTICE", "mode": "0644" }
+  ],
+  "units": [{ "name": "burbles-audiod.service" }],
+  "enable": [{ "unit": "burbles-audiod.service", "target": "oapcontroller.service" }],
+  "recmgr": [],
+  "restart": ["burbles-audiod.service"]
+}
