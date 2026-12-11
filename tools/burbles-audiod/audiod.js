@@ -37,6 +37,7 @@ const AUDIOD = {
     RING_RETRY_MS: 1000,        // no ring (CarPlay not connected) or one that does not fit: tried again after this
     MUSIC_GONE_MS: 2000,        // CarPlay wrote nothing for this long: no music (longer than a gap between songs)
     PLAYER_RETRY_MS: 3000,      // the overlay player failed: started again after this
+    MIX_LOG_MS: 1000,           // while mixing, what reached CarPlay's music is logged this often
 };
 const OUTPUT = { MIX: 'mix', OVERLAY: 'overlay', NONE: 'none' };
 const BOOLEAN = 'boolean';
@@ -75,6 +76,9 @@ function chooseOutput(o) {
 }
 
 const silent = (samples) => samples.every((v) => v === 0);
+
+/** What reached CarPlay's music since now, frames and ms: logged every AUDIOD.MIX_LOG_MS while mixing. */
+const newMixLog = (now) => ({ since: now, lookedAt: now, gap: 0, levelMin: Infinity, levelMax: 0, wrote: 0, reachable: 0, late: 0, popped: 0 });
 
 /** samples (-1..1) times volume as S16LE. */
 function s16(samples, volume) {
@@ -124,6 +128,7 @@ class Audiod {
         this.ringError = null;
         this.lastWrite = null;
         this.movedAt = -Infinity;
+        this.mixLog = null;
         this.output = OUTPUT.NONE;
         this.synth = null;
         this.player = null;
@@ -202,7 +207,7 @@ class Audiod {
         if (this.lastWrite !== null) {
             const part = this.ring.toMix(s, this.lastWrite);
             if (part.late + part.count > 0) this.movedAt = now;
-            if (this.output === OUTPUT.MIX) this._mix(part);
+            if (this.output === OUTPUT.MIX) this._logMix(now, s.level, part, this._mix(part));
         }
         this.lastWrite = s.write;
     }
@@ -232,18 +237,37 @@ class Audiod {
         this.lastWrite = null;
     }
 
+    /** Adds the pops into part (ring.toMix's) of CarPlay's music; returns how many of its frames got pops. */
     _mix(part) {
         // late frames' time has passed: rendered and dropped, so the pops stay in time with the music
         if (part.late) this._render(part.late);
-        if (!part.count) return;
+        if (!part.count) return 0;
         const pops = this._render(part.count);
-        if (silent(pops.left) && silent(pops.right)) return;
+        if (silent(pops.left) && silent(pops.right)) return 0;
         const v = this.config.volume;
         for (let i = 0; i < part.count; i++) {
             pops.left[i] *= v;
             pops.right[i] *= v;
         }
         this.ring.add(part.start, pops.left, pops.right);
+        return part.count;
+    }
+
+    /** One look while mixing: level, CarPlay's unread frames; part and popped, _mix's. Logs every MIX_LOG_MS. */
+    _logMix(now, level, part, popped) {
+        const m = this.mixLog;
+        m.gap = Math.max(m.gap, now - m.lookedAt);
+        m.lookedAt = now;
+        m.levelMin = Math.min(m.levelMin, level);
+        m.levelMax = Math.max(m.levelMax, level);
+        m.wrote += part.late + part.count;
+        m.reachable += part.count;
+        m.late += part.late;
+        m.popped += popped;
+        if (now - m.since < AUDIOD.MIX_LOG_MS) return;
+        this.o.log('mix: CarPlay wrote ' + m.wrote + ' frames, ' + m.levelMin + '..' + m.levelMax + ' ahead of SmartX (guard ' + this.ring.guard +
+            '); ' + m.reachable + ' reachable, ' + m.late + ' too late, ' + m.popped + ' with pops; looks up to ' + m.gap + ' ms apart');
+        this.mixLog = newMixLog(now);
     }
 
     _render(frames) {
@@ -258,6 +282,7 @@ class Audiod {
             this.player = null;
         }
         this.output = output;
+        this.mixLog = output === OUTPUT.MIX ? newMixLog(this.o.now()) : null;
         this.synth = output === OUTPUT.NONE ? null : new BurbleSynth({ rate: output === OUTPUT.MIX ? AUDIOD.MIX_RATE : AUDIOD.OVERLAY_RATE,
             seed: this.o.now(), length: this.config.length, density: this.config.density, grains: this.o.grains });
         if (output === OUTPUT.OVERLAY) {

@@ -17,10 +17,11 @@
  *                     stereo only, its offsets and a changed header, the frames to mix ahead of SmartX's guard, the pops
  *                     added into both planes across the ring's end and nothing else touched, the soft knee, a new channel
  *   audiod.js         the app's messages and what it refuses; where the pops go; the pops in CarPlay's music ahead of
- *                     SmartX and music left alone; no music after MUSIC_GONE_MS; the centre speaker through a stand-in
- *                     player (S16 mono, what it asks for); a failing player rests, then starts again; no CarPlay is no
- *                     error, an unknown ring is; disarmed it lets go; the socket: status at once, lines in, bad lines
- *                     out, the app's going resets; component.json ships every file it needs
+ *                     SmartX and music left alone; what reached the music, logged every MIX_LOG_MS; no music after
+ *                     MUSIC_GONE_MS; the centre speaker through a stand-in player (S16 mono, what it asks for); a
+ *                     failing player rests, then starts again; no CarPlay is no error, an unknown ring is; disarmed it
+ *                     lets go; the socket: status at once, lines in, bad lines out, the app's going resets;
+ *                     component.json ships every file it needs
  *   player.py         test/burbles/test_player.py, run from here
  *   link.js           the app's line to the service: not there said once, lines out, statuses in, null when it goes,
  *                     connected again; the same socket and outputs as audiod.js
@@ -916,9 +917,13 @@ fs.writeFileSync(FAKE_PLAYER, [
 ].join('\n'));
 const FAILING_PLAYER_EXIT = 3;
 
-/** An Audiod on ringPath with player command, on a clock the test moves; logs said. */
-function audiodOn(ringPath, player, clock) {
-    return new Audiod({ ringFile: ringPath, player: player || [process.execPath, '-e', ''], grains: GRAINS, log: (t) => say('      audiod: ' + t), now: () => clock.now });
+/** An Audiod on ringPath with player command, on a clock the test moves; what it logs said and kept in logs. */
+function audiodOn(ringPath, player, clock, logs = []) {
+    const log = (t) => {
+        logs.push(t);
+        say('      audiod: ' + t);
+    };
+    return new Audiod({ ringFile: ringPath, player: player || [process.execPath, '-e', ''], grains: GRAINS, log, now: () => clock.now });
 }
 
 test('parseMessage: the app\'s five messages; anything else refused, saying why', () => {
@@ -986,6 +991,60 @@ test('Audiod: CarPlay playing: the pops go into its music ahead of SmartX; music
     const guarded = samples(r, 0, 2 * MIX_FRAMES, 256);
     say('    SmartX 356 frames behind CarPlay (guard ' + GUARD_FRAMES + '): changed ' + guarded.filter((v) => v !== MUSIC).length);
     assert.ok(guarded.every((v) => v === MUSIC));
+    d.close();
+});
+
+test('Audiod: mixing logs every MIX_LOG_MS what CarPlay wrote, its lead on SmartX, what was reachable, too late, popped', () => {
+    const r = ringFile('audiod-mixlog'), clock = { now: 0 }, logs = [], d = audiodOn(r.file, null, clock, logs);
+    const LOOKS = 4, STEP_MS = AUDIOD.MIX_LOG_MS / LOOKS, BLOCK = 256, AHEAD = 1024, WITHIN_GUARD = 300;
+    const mixLines = () => logs.filter((l) => /^mix: /.test(l));
+    const line = (o) => 'mix: CarPlay wrote ' + o.wrote + ' frames, ' + o.level + '..' + o.level + ' ahead of SmartX (guard ' + GUARD_FRAMES + '); ' +
+        o.reachable + ' reachable, ' + o.late + ' too late, ' + o.popped + ' with pops; looks up to ' + o.gap + ' ms apart';
+    const steadySecond = () => {
+        for (let i = 0; i < LOOKS; i++) {
+            clock.now += STEP_MS;
+            carplay(r, BLOCK, MUSIC);
+            smartx(r, BLOCK);
+            d.tick();
+        }
+    };
+    d.message(CONFIG(true));
+    clock.now += AUDIOD.TICK_MS;
+    carplay(r, AHEAD, MUSIC);
+    d.tick();
+    assert.strictEqual(d.output, audiod.OUTPUT.MIX);
+    steadySecond();
+    assert.strictEqual(mixLines().length, 1, 'one line after MIX_LOG_MS');
+    say('    no lift-off: ' + mixLines()[0]);
+    assert.strictEqual(mixLines()[0], line({ wrote: LOOKS * BLOCK, level: AHEAD, reachable: LOOKS * BLOCK, late: 0, popped: 0, gap: STEP_MS }));
+    d.message(LIFT_OFF);
+    steadySecond();
+    const from = AHEAD + LOOKS * BLOCK;
+    const changedBlocks = [0, 1, 2, 3].filter((b) => [0, 1].some((plane) => samples(r, plane, from + b * BLOCK, BLOCK).some((v) => v !== MUSIC))).length;
+    const popped = Number(/(\d+) with pops/.exec(mixLines()[1])[1]);
+    say('    a lift-off, CarPlay ' + AHEAD + ' ahead: ' + mixLines()[1] + ' (blocks changed in the ring: ' + changedBlocks + ')');
+    assert.ok(popped >= changedBlocks * BLOCK && popped <= LOOKS * BLOCK && changedBlocks > 0, 'with pops: every block changed, none beyond what was reachable');
+    assert.strictEqual(mixLines()[1], line({ wrote: LOOKS * BLOCK, level: AHEAD, reachable: LOOKS * BLOCK, late: 0, popped, gap: STEP_MS }));
+    smartx(r, AHEAD - WITHIN_GUARD);
+    steadySecond();
+    say('    CarPlay ' + WITHIN_GUARD + ' ahead, within the guard: ' + mixLines()[2]);
+    assert.strictEqual(mixLines()[2], line({ wrote: LOOKS * BLOCK, level: WITHIN_GUARD, reachable: 0, late: LOOKS * BLOCK, popped: 0, gap: STEP_MS }));
+    clock.now += AUDIOD.MUSIC_GONE_MS;
+    d.tick();
+    say('    CarPlay stopped: ' + mixLines()[3] + '; output ' + d.output);
+    assert.strictEqual(mixLines()[3], line({ wrote: 0, level: WITHIN_GUARD, reachable: 0, late: 0, popped: 0, gap: AUDIOD.MUSIC_GONE_MS }));
+    assert.strictEqual(d.output, audiod.OUTPUT.NONE);
+    clock.now += AUDIOD.MIX_LOG_MS;
+    d.tick();
+    assert.strictEqual(mixLines().length, 4, 'nothing logged once it no longer mixes');
+    clock.now += STEP_MS;
+    carplay(r, AHEAD - WITHIN_GUARD, MUSIC);
+    d.tick();
+    assert.strictEqual(d.output, audiod.OUTPUT.MIX, 'CarPlay plays again');
+    steadySecond();
+    say('    CarPlay again: ' + mixLines()[4]);
+    assert.strictEqual(mixLines()[4], line({ wrote: LOOKS * BLOCK, level: AHEAD, reachable: LOOKS * BLOCK, late: 0, popped: 0, gap: STEP_MS }),
+        'a new window: nothing from before it stopped');
     d.close();
 });
 
