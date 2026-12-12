@@ -2,47 +2,52 @@
 /**
  * burble_synth.js - overrun pops and crackles from real cars' recordings, as they sound inside the car.
  *
- *   const synth = new BurbleSynth({ rate: 48000, seed: 1, length: 1, density: 1, grains: loadGrains(json) });
+ *   const synth = new BurbleSynth({ rate: 48000, seed: 1, length: 1, density: 1, bass: 0, grains: loadGrains(json) });
  *   synth.start({ rpm, strength })  a lift-off: pops for a time that grows with rpm, louder and denser with strength
  *   synth.rpm(rpm)                  the engine slows down: the pops follow its exhaust pulses (rpm > 0)
  *   synth.stop()                    back on the throttle: no new pops, the ones sounding fade out (RELEASE_MS)
  *   synth.render(left, right)       fills two Float32Arrays with -GAIN..GAIN; exact zeros when idle
  *   synth.length, synth.density     the settings' scale of the time and the number of pops (1 = as tuned)
+ *   synth.bass                      the setting's tilt in dB towards the lows, at the same loudness (0 = a real car's cabin)
  *
  * When: the lift-off pops at once and starts a cluster; then each exhaust pulse (CYLINDERS / 2 per turn) may light,
- * in clusters, more at the start and at high load, rarer as it dies away: about as many pops a second as the
- * recordings have.
+ * in clusters, as many pops a second as the recordings have at the start, staying dense for most of the burble and
+ * rarer only towards its end; a light lift-off still pops, a loaded one more and louder.
  * What: a recorded pop (grains.js), never the one just played, a little slower or faster, louder or softer; a bang
  * is one of the big ones.
  * Where: outside, behind the car's body. A panel lets 6 dB less through each octave up (the mass law), so the mix is
  * low-passed from MASS_LAW_HZ, its top cut at SEAL_HZ and its rumble below RUMBLE_HZ dropped; the closed cabin, smaller
  * than half a wavelength of its boom, is pressurised by it: up to CABIN_GAIN_DB more below CABIN_GAIN_HZ (Cabin). A panel
  * radiates it from its whole surface, so each channel hears it through its own allpass filters (Diffuser): wide and
- * from no one speaker.
+ * from no one speaker. The bass setting tilts it further towards the lows, which no one can place in front.
+ * How loud: POP_LEVEL leaves the pops their punch (crest as recorded); GAIN * tanh(DRIVE * x) only tames the peaks of
+ * the densest bursts. Louder is the volume setting's job, past full scale through ring.js' knee.
  *
  * Node 8.16.2 (the car's): no optional chaining, no ??.
  */
 
 const SYNTH = {
     CYLINDERS: 4,                       // the 330e's B48: 2 exhaust pulses per turn
-    LENGTH_MS: [500, 2800],             // how long a lift-off pops: at SHARE_RPM[0] and below, at SHARE_RPM[1] and above
+    LENGTH_MS: [1500, 5000],            // how long a lift-off pops: at SHARE_RPM[0] and below, at SHARE_RPM[1] and above
     SHARE_RPM: [2000, 6500],
-    ENVELOPE_POWER: 1.5,                // how fast the pops thin out over that time
+    ENVELOPE_POWER: 0.8,                // how fast the pops thin out over that time: below 1 they stay dense, then end
     P_CLUSTER: 0.18,                    // chance an exhaust pulse pops inside a cluster ...
-    P_SPARSE: 0.02,                     // ... and between clusters
-    ENTER_CLUSTER: [0.03, 0.12],        // chance per pulse a cluster begins: as it dies away, at the start
-    LEAVE_CLUSTER: 0.1,                 // chance per pulse a cluster ends
-    DENSITY_AT_NO_LOAD: 0.4,            // share of the pops a lift-off at strength 0 makes
+    P_SPARSE: 0.05,                     // ... and between clusters
+    ENTER_CLUSTER: [0.06, 0.15],        // chance per pulse a cluster begins: as it dies away, at the start
+    LEAVE_CLUSTER: 0.06,                // chance per pulse a cluster ends
+    DENSITY_AT_NO_LOAD: 0.6,            // share of the pops a lift-off at strength 0 makes ...
+    LEVEL_AT_NO_LOAD: 0.5,              // ... and how loud, of a lift-off at strength 1
     AMP_SPREAD: 0.4,                    // log-normal spread of each pop's loudness
     PITCH: [0.9, 1.1],                  // each pop played this much slower or faster
-    BANG_P: 0.06,                       // chance a pop is a bang, at strength 1
-    BANG_GAIN: 1.6,
-    POP_LEVEL: 0.5,
+    BANG_P: 0.15,                       // chance a pop is a bang, at strength 1
+    BANG_GAIN: 2,
+    POP_LEVEL: 0.25,
     RUMBLE_HZ: 25,                      // below: infrasound no car woofer plays
     CABIN_GAIN_HZ: 60,
     CABIN_GAIN_DB: 12,
     MASS_LAW_HZ: 300,
     SEAL_HZ: 5000,
+    BASS_HZ: 120,                       // the bass setting tilts around here: below it no one hears where a sound comes from
     MAKEUP: 2.2,                        // the cabin takes off a pop's crack: its level back
     LEFT_MS: [1.7, 3.1, 4.9],           // each channel's allpass delays: different, so the two decorrelate
     RIGHT_MS: [2.3, 3.7, 5.5],
@@ -73,15 +78,29 @@ const clamp01 = (x) => Math.min(1, Math.max(0, x));
 /** A one-pole low-pass's coefficient for corner hz. */
 const pole = (hz, rate) => 1 - Math.exp(-TWO_PI * hz / rate);
 
-/** The car's body between the exhaust and the cabin: rumble cut (two poles), cabin gain, mass-law low-pass, seal cut (two poles). */
+/**
+ * The car's body between the exhaust and the cabin: rumble cut (two poles), cabin gain, mass-law low-pass, seal cut
+ * (two poles); then the bass setting: a tilt around BASS_HZ, the lows up by half of bass dB and the rest down by half,
+ * so the pops get no louder and the limiter no busier. Changeable while it plays.
+ */
 class Cabin {
-    constructor(rate) {
+    constructor(rate, bass) {
+        this.rate = rate;
         this.rumble = pole(SYNTH.RUMBLE_HZ, rate);
         this.cabinGain = pole(SYNTH.CABIN_GAIN_HZ, rate);
         this.boost = Math.pow(10, SYNTH.CABIN_GAIN_DB / 20) - 1;
         this.massLaw = pole(SYNTH.MASS_LAW_HZ, rate);
         this.seal = pole(SYNTH.SEAL_HZ, rate);
-        this.low1 = this.low2 = this.boom = this.mass = this.seal1 = this.seal2 = 0;
+        this.bass = bass;
+        this.low1 = this.low2 = this.boom = this.mass = this.seal1 = this.seal2 = this.lows = 0;
+    }
+    get bass() { return this.bassDb; }
+    set bass(db) {
+        const lift = Math.pow(10, db / 20);
+        this.bassDb = db;
+        this.bassPole = pole(SYNTH.BASS_HZ / Math.sqrt(lift), this.rate);
+        this.bassBoost = lift - 1;
+        this.bassLevel = 1 / Math.sqrt(lift);
     }
     process(x) {
         this.low1 += this.rumble * (x - this.low1);
@@ -92,7 +111,8 @@ class Cabin {
         this.mass += this.massLaw * (passed + this.boost * this.boom - this.mass);
         this.seal1 += this.seal * (this.mass - this.seal1);
         this.seal2 += this.seal * (this.seal1 - this.seal2);
-        return this.seal2;
+        this.lows += this.bassPole * (this.seal2 - this.lows);
+        return this.bassLevel * (this.seal2 + this.bassBoost * this.lows);
     }
 }
 
@@ -133,13 +153,16 @@ class BurbleSynth {
         this.cluster = false;
         this.phase = 0;
         this.perSample = 0;
-        this.cabin = new Cabin(o.rate);
+        this.cabin = new Cabin(o.rate, o.bass);
         this.left = new Diffuser(SYNTH.LEFT_MS, o.rate);
         this.right = new Diffuser(SYNTH.RIGHT_MS, o.rate);
         this.release = Math.round(SYNTH.RELEASE_MS * o.rate / MS_PER_S);
         this.ringout = Math.round(SYNTH.RINGOUT_MS * o.rate / MS_PER_S);
         this.quiet = this.ringout;
     }
+
+    get bass() { return this.cabin.bass; }
+    set bass(db) { this.cabin.bass = db; }
 
     start(o) {
         const share = clamp01((o.rpm - SYNTH.SHARE_RPM[0]) / (SYNTH.SHARE_RPM[1] - SYNTH.SHARE_RPM[0]));
@@ -224,7 +247,8 @@ class BurbleSynth {
         v.pos = 0;
         v.samples = pick;
         v.step = this.step * lerp(SYNTH.PITCH, this.random());
-        v.gain = SYNTH.POP_LEVEL * this.strength * Math.sqrt(envelope) * Math.exp(SYNTH.AMP_SPREAD * this._gauss()) * (bang ? SYNTH.BANG_GAIN : 1);
+        const load = SYNTH.LEVEL_AT_NO_LOAD + (1 - SYNTH.LEVEL_AT_NO_LOAD) * this.strength;
+        v.gain = SYNTH.POP_LEVEL * load * Math.sqrt(envelope) * Math.exp(SYNTH.AMP_SPREAD * this._gauss()) * (bang ? SYNTH.BANG_GAIN : 1);
     }
 }
 

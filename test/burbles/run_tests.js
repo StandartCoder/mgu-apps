@@ -6,19 +6,21 @@
  *   overrun.js        lift-offs that pop and the ones that must not (slow roll-off, low rpm, slow car, wrong mode),
  *                     and every way a burble ends (throttle, rpm, engine off, speed, mode, lost signal)
  *   grains.js         the recorded pops: licences and credits, fades, level, both kinds; decoding and what it refuses
- *   burble_synth.js   read from the audio it makes (test/burbles/audio_check.js): the cabin's gain, rumble cut, mass law and the
- *                     diffuser's flat, decorrelating allpasses; silence when idle and no work then, a pop at once on
- *                     a lift-off, as many pops a second as real cars through the same cabin, longer and denser with
- *                     rpm, following it down, louder and more with load, softer as it dies, never the same pop twice
+ *   burble_synth.js   read from the audio it makes (test/burbles/audio_check.js): the cabin's gain, rumble cut, mass law,
+ *                     the bass tilt and the diffuser's flat, decorrelating allpasses; silence when idle and no work
+ *                     then, a pop at once on a lift-off, as many pops a second as real cars through the same cabin,
+ *                     longer and denser with rpm, following it down, louder and more with load yet a light lift-off
+ *                     still popping, softer as it dies, never the same pop twice
  *                     in a row, each its own speed and loudness, pitch-shifted cleanly, bangs only under load and
  *                     louder, ending by itself and on stop, the same in blocks as in one go, bounded, no DC, both
  *                     channels alike and decorrelated
  *   ring.js           CarPlay's ring buffer: the one header found wherever it sits and nothing that does not fit, S16
  *                     stereo only, its offsets and a changed header, the frames to mix ahead of SmartX's guard, the pops
  *                     added into both planes across the ring's end and nothing else touched, the soft knee, a new channel
- *   audiod.js         the app's messages and what it refuses; where the pops go; the pops in CarPlay's music ahead of
- *                     SmartX and music left alone; what reached the music, logged every MIX_LOG_MS; no music after
- *                     MUSIC_GONE_MS; the centre speaker through a stand-in player (S16 mono, what it asks for); a
+ *   audiod.js         the app's messages and what it refuses, app.json's settings among what it takes; where the pops
+ *                     go; settings reaching the pops at once; the pops in CarPlay's music ahead of SmartX and music
+ *                     left alone; what reached the music, logged every MIX_LOG_MS; no music after MUSIC_GONE_MS; the
+ *                     centre speaker through a stand-in player (S16 mono, what it asks for, bent above full scale); a
  *                     failing player rests, then starts again; no CarPlay is no error, an unknown ring is; disarmed it
  *                     lets go; the socket: status at once, lines in, bad lines out, the app's going resets;
  *                     component.json ships every file it needs
@@ -70,13 +72,14 @@ const FIRST_POP_MS = 20;            // the car's signals come every SAMPLE_MS: s
 const DENSE_MS = 500;               // the start of a lift-off, where it pops most
 const HELD_ENVELOPE = 100;          // a length setting that keeps the envelope at 1 over DENSE_MS: pops compare as drawn
 const LICENSES = ['CC0 1.0', 'CC BY 4.0'];
-// The recordings (797835, 873008, 457733) heard inside, through Cabin and Diffuser: node test/burbles/preview.js
-const REAL_POPS_PER_S = [23.8, 35.6];
-const REAL_GAP_P90_MS = [32, 47];
-const GAP_P90_TOLERANCE_MS = 3;     // the shortest recording (1.8 s, about 60 gaps) pins its p90 only this closely
+// The recordings (873008, 659548, 828733, 457733) heard inside, through Cabin and Diffuser: node test/burbles/preview.js
+const REAL_POPS_PER_S = [23.8, 38.8];
+const REAL_GAP_P90_MS = [28, 47];
+const GAP_P90_TOLERANCE_MS = 3;     // the shortest recording (1.5 s, about 55 gaps) pins its p90 only this closely
 const REAL_BAND_PERCENT = {         // each audio_check.js BANDS band's share of the energy
-    797835: [9, 20, 17, 45, 9, 0, 0, 0],
-    873008: [15, 22, 27, 30, 4, 1, 0, 0],
+    873008: [15, 22, 27, 31, 4, 1, 0, 0],
+    659548: [0, 43, 53, 4, 0, 0, 0, 0],
+    828733: [11, 60, 22, 6, 1, 0, 0, 0],
     457733: [21, 25, 41, 10, 3, 0, 0, 0],
 };
 const PERCENT = 100;
@@ -308,7 +311,7 @@ const peakOf = (a) => a.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
 const p90 = (xs) => xs.slice().sort((p, q) => p - q)[Math.floor(xs.length * 0.9)];
 const db = (ratio) => 20 * Math.log10(ratio);
 
-function synthOf(seed, o) { return new BurbleSynth(Object.assign({ rate: RATE, seed, length: 1, density: 1, grains: GRAINS }, o || {})); }
+function synthOf(seed, o) { return new BurbleSynth(Object.assign({ rate: RATE, seed, length: 1, density: 1, bass: 0, grains: GRAINS }, o || {})); }
 /** ms of output: { left, right }. */
 function render(synth, msLong) {
     const left = new Float32Array(samplesOf(msLong)), right = new Float32Array(samplesOf(msLong));
@@ -338,7 +341,7 @@ function lift(seed, rpm, strength, msLong, o) {
 }
 
 test('Cabin: the closed cabin lifts the boom, no infrasound, the mass law (6 dB less each octave up), the seal cuts the top', () => {
-    const gain = (hz) => { const c = new Cabin(RATE); return toneGain((x) => c.process(x), hz, RATE); };
+    const gain = (hz) => { const c = new Cabin(RATE, 0); return toneGain((x) => c.process(x), hz, RATE); };
     const g = {};
     [10, 50, 400, 1000, 2000, 5000, 10000].forEach((hz) => { g[hz] = gain(hz); say('    ' + hz + ' Hz: ' + g[hz].toFixed(1) + ' dB'); });
     const boom = g[50] - g[400];
@@ -349,6 +352,31 @@ test('Cabin: the closed cabin lifts the boom, no infrasound, the mass law (6 dB 
     say('    1-2 kHz: ' + massLaw.toFixed(1) + ' dB/octave, 5-10 kHz: ' + seal.toFixed(1) + ' dB/octave');
     assert.ok(massLaw < -5 && massLaw > -7, 'mass law: about 6 dB per octave');
     assert.ok(seal < -10, 'the seal: steeper above SEAL_HZ');
+});
+
+test('Cabin: bass tilts around BASS_HZ, the lows up by half of it and the rest down by half; the pops no louder; changeable while it plays', () => {
+    const BASSIEST = audiod.MESSAGES.config.bass[1], OCTAVES = 3;
+    const SHELF_SHORT_DB = 1;           // a one-pole shelf OCTAVES from its middle is this far from its plateau
+    const tone = (cabin, hz) => toneGain((x) => cabin.process(x), hz, RATE);
+    const tilt = (hz) => tone(new Cabin(RATE, BASSIEST), hz) - tone(new Cabin(RATE, 0), hz);
+    const low = tilt(SYNTH.BASS_HZ / Math.pow(2, OCTAVES)), middle = tilt(SYNTH.BASS_HZ), high = tilt(SYNTH.BASS_HZ * Math.pow(2, OCTAVES));
+    say('    bass ' + BASSIEST + ' dB over bass 0: ' + low.toFixed(1) + ' dB at ' + SYNTH.BASS_HZ / Math.pow(2, OCTAVES) + ' Hz, ' + middle.toFixed(1) +
+        ' dB at ' + SYNTH.BASS_HZ + ' Hz, ' + high.toFixed(1) + ' dB at ' + SYNTH.BASS_HZ * Math.pow(2, OCTAVES) + ' Hz');
+    assert.ok(Math.abs(middle) < SHELF_SHORT_DB, 'it tilts around BASS_HZ');
+    assert.ok(low > BASSIEST / 2 - SHELF_SHORT_DB && low <= BASSIEST / 2, 'the lows up by half');
+    assert.ok(high < -BASSIEST / 2 + SHELF_SHORT_DB && high >= -BASSIEST / 2, 'the rest down by half');
+    const peak = (bass) => mean(GRAINS.small.concat(GRAINS.big).map((g) => {
+        const c = new Cabin(GRAINS.rate, bass);
+        return peakOf(Float32Array.from(g, (x) => c.process(x)));
+    }));
+    say('    the recorded pops\' mean peak: bass 0 ' + peak(0).toFixed(3) + ', bass ' + BASSIEST + ' ' + peak(BASSIEST).toFixed(3));
+    assert.ok(peak(BASSIEST) <= peak(0), 'no louder: the limiter no busier');
+    const live = new Cabin(RATE, 0);
+    live.bass = BASSIEST;
+    say('    set while it plays: ' + tone(live, SYNTH.BASS_HZ / Math.pow(2, OCTAVES)).toFixed(2) + ' dB, made so: ' +
+        tone(new Cabin(RATE, BASSIEST), SYNTH.BASS_HZ / Math.pow(2, OCTAVES)).toFixed(2) + ' dB');
+    assert.ok(Math.abs(tone(live, SYNTH.BASS_HZ / Math.pow(2, OCTAVES)) - tone(new Cabin(RATE, BASSIEST), SYNTH.BASS_HZ / Math.pow(2, OCTAVES))) < 0.01,
+        'set while it plays, as if made so');
 });
 
 test('Diffuser: every frequency through at its level; left and right hear the same pop differently', () => {
@@ -425,21 +453,24 @@ test('burble_synth: its energy over the bands as close to a real car\'s as the t
     });
 });
 
-test('burble_synth: high rpm pops longer and denser than low rpm; more load is louder and pops more', () => {
+test('burble_synth: high rpm pops longer and denser than low rpm; more load is louder and pops more; a light lift-off still pops', () => {
+    const LIGHT = 0.25;
     const at = (rpm, strength) => STAT_SEEDS.map((seed) => lift(seed, rpm, strength, SYNTH.LENGTH_MS[1] + TAIL_MS));
-    const low = at(2500, 1), high = at(6000, 1), light = at(4500, 0.25), heavy = at(4500, 1);
+    const low = at(2500, 1), high = at(6000, 1), light = at(4500, LIGHT), heavy = at(4500, 1);
+    const lightGain = SYNTH.LEVEL_AT_NO_LOAD + (1 - SYNTH.LEVEL_AT_NO_LOAD) * LIGHT;
     const lastPop = (ls) => mean(ls.map((l) => (l.at.length ? l.at[l.at.length - 1] : 0)));
     const early = (ls) => mean(ls.map((l) => l.at.filter((t) => t < DENSE_MS).length));
     const fired = (ls) => mean(ls.map((l) => l.pops));
     const level = (ls) => mean(ls.map((l) => rms(l.left)));
     say('    2500 rpm: last pop ' + lastPop(low).toFixed(0) + ' ms, ' + early(low).toFixed(1) + ' onsets in the first ' + DENSE_MS + ' ms');
     say('    6000 rpm: last pop ' + lastPop(high).toFixed(0) + ' ms, ' + early(high).toFixed(1) + ' onsets in the first ' + DENSE_MS + ' ms');
-    say('    4500 rpm: strength 0.25 rms ' + level(light).toFixed(4) + ', ' + fired(light).toFixed(1) + ' pops fired; strength 1 rms ' +
-        level(heavy).toFixed(4) + ', ' + fired(heavy).toFixed(1) + ' pops fired');
+    say('    4500 rpm: strength ' + LIGHT + ' rms ' + level(light).toFixed(4) + ', ' + fired(light).toFixed(1) + ' pops fired; strength 1 rms ' +
+        level(heavy).toFixed(4) + ', ' + fired(heavy).toFixed(1) + ' pops fired (each pop ' + (1 / lightGain).toFixed(2) + 'x louder)');
     assert.ok(lastPop(high) > lastPop(low) * 1.5, 'longer at high rpm');
     assert.ok(early(high) > early(low), 'denser at high rpm');
-    assert.ok(level(heavy) > level(light) * 2, 'louder with load');
+    assert.ok(level(heavy) > level(light) / lightGain, 'louder with load: each pop by its gain, and more of them');
     assert.ok(fired(light) < fired(heavy) * 0.75, 'more pops with load');
+    assert.ok(level(light) > level(heavy) * SYNTH.LEVEL_AT_NO_LOAD * SYNTH.DENSITY_AT_NO_LOAD, 'a light lift-off still pops: not much softer, not much sparser');
 });
 
 test('burble_synth: rpm() follows the engine: falling from 6000 to 2000 rpm thins the pops out', () => {
@@ -462,19 +493,23 @@ test('burble_synth: rpm() follows the engine: falling from 6000 to 2000 rpm thin
 });
 
 test('burble_synth: the pops soften as the burble dies away', () => {
-    const POP_PEAK_MS = 10, LATE_MS = 1500;
+    const POP_PEAK_MS = 10, LAST = 0.25;                                // the burble's last quarter
+    const loudestLate = Math.sqrt(Math.pow(LAST, SYNTH.ENVELOPE_POWER)); // a pop's gain there at most, of one at the start
     const early = [], late = [];
+    let lateFrom = 0;
     SEEDS.forEach((seed) => {
         const l = lift(seed, 6000, 1, SYNTH.LENGTH_MS[1]);
+        lateFrom = ms(l.synth.duration) * (1 - LAST);
         l.at.forEach((t) => {
             const from = samplesOf(t), peak = peakOf(l.left.subarray(from, from + samplesOf(POP_PEAK_MS)));
             if (t < DENSE_MS) early.push(peak);
-            else if (t > LATE_MS) late.push(peak);
+            else if (t > lateFrom) late.push(peak);
         });
     });
     say('    6000 rpm: mean pop peak in the first ' + DENSE_MS + ' ms ' + mean(early).toFixed(3) + ' (' + early.length + ' pops), after ' +
-        LATE_MS + ' ms ' + mean(late).toFixed(3) + ' (' + late.length + ' pops)');
-    assert.ok(mean(late) < mean(early) * 0.55, 'softer late');
+        lateFrom.toFixed(0) + ' ms ' + mean(late).toFixed(3) + ' (' + late.length + ' pops); played at most ' + loudestLate.toFixed(2) + ' of the start');
+    assert.ok(late.length > 0, 'it still pops in its last quarter');
+    assert.ok(mean(late) < mean(early) * loudestLate, 'softer late');
 });
 
 test('burble_synth: never the same pop twice in a row; bangs only under load, and louder', () => {
@@ -902,7 +937,7 @@ test('Ring.replaced: not for its own file; once the channel is set up anew (anot
 /* ---------------- audiod.js ---------------- */
 
 const { Audiod, AUDIOD } = audiod;
-const CONFIG = (armed, more) => Object.assign({ op: 'config', armed, volume: 1, length: 1, density: 1 }, more);
+const CONFIG = (armed, more) => Object.assign({ op: 'config', armed, volume: 1, length: 1, density: 1, bass: 0 }, more);
 const LIFT_OFF = { op: 'start', rpm: 5000, strength: 1 };
 const OVERLAY_FRAMES = 480;
 // player.py's side of the pipe: asks for argv[3] frames twice and saves what came to argv[2]
@@ -927,10 +962,12 @@ function audiodOn(ringPath, player, clock, logs = []) {
 }
 
 test('parseMessage: the app\'s five messages; anything else refused, saying why', () => {
-    const good = [CONFIG(true), CONFIG(false, { volume: 0.25, length: 2, density: 0 }), LIFT_OFF, { op: 'rpm', rpm: 3000 },
-        { op: 'stop', why: 'throttle' }, { op: 'overlay', connected: true }];
+    const LOUDEST = audiod.MESSAGES.config.volume[1], BASSIEST = audiod.MESSAGES.config.bass[1];
+    const good = [CONFIG(true), CONFIG(false, { volume: 0.25, length: 2, density: 0 }), CONFIG(true, { volume: LOUDEST, bass: BASSIEST }), LIFT_OFF,
+        { op: 'rpm', rpm: 3000 }, { op: 'stop', why: 'throttle' }, { op: 'overlay', connected: true }];
     good.forEach((m) => assert.deepStrictEqual(audiod.parseMessage(JSON.stringify(m)), m));
-    const bad = ['{"op":"play"}', '{"op":"hasOwnProperty"}', 'null', '5', JSON.stringify(CONFIG('yes')), JSON.stringify(CONFIG(true, { volume: 1.5 })),
+    const bad = ['{"op":"play"}', '{"op":"hasOwnProperty"}', 'null', '5', JSON.stringify(CONFIG('yes')), JSON.stringify(CONFIG(true, { volume: LOUDEST + 1 })),
+        JSON.stringify(CONFIG(true, { bass: BASSIEST + 1 })), JSON.stringify(CONFIG(true, { bass: undefined })),
         JSON.stringify({ op: 'start', rpm: 5000 }), JSON.stringify({ op: 'start', rpm: 5000, strength: 2 }), JSON.stringify({ op: 'rpm', rpm: -1 }),
         JSON.stringify({ op: 'overlay', connected: 1 })];
     bad.forEach((line) => assert.throws(() => audiod.parseMessage(line), (e) => {
@@ -956,11 +993,31 @@ test('chooseOutput: CarPlay music first, the centre speaker without it when conn
     });
 });
 
-test('s16: -1..1 times the volume as S16LE, rounded', () => {
+test('s16: -1..1 times the volume as S16LE, rounded; above KNEE (volume over 1) bent softly into full scale, never wrapped', () => {
     const b = audiod.s16(Float32Array.from([0, 0.5, -0.5, 0.9]), 0.5);
     const got = [0, 1, 2, 3].map((i) => b.readInt16LE(i * 2));
     say('    [0, 0.5, -0.5, 0.9] x 0.5 -> ' + got);
     assert.deepStrictEqual(got, [0, Math.round(0.25 * FULL_SCALE), Math.round(-0.25 * FULL_SCALE), Math.round(0.45 * FULL_SCALE)]);
+    const LOUDEST = audiod.MESSAGES.config.volume[1], samples = [0.4, 0.5, 0.55, 0.6, -0.6];
+    const loud = audiod.s16(Float32Array.from(samples), LOUDEST), bent = samples.map((_, i) => loud.readInt16LE(i * 2));
+    say('    ' + JSON.stringify(samples) + ' x ' + LOUDEST + ' -> ' + bent + ' (KNEE ' + Math.round(KNEE * FULL_SCALE) + ')');
+    assert.strictEqual(bent[0], Math.round(samples[0] * LOUDEST * FULL_SCALE), 'below KNEE: as it is');
+    assert.ok(bent[1] > KNEE * FULL_SCALE && bent[1] < bent[2] && bent[2] < bent[3] && bent[3] <= FULL_SCALE, 'above: louder is still louder, up to full scale');
+    assert.strictEqual(bent[4], -bent[3], 'both ways alike');
+});
+
+test('app.json\'s settings are what audiod takes: every step and default of volume (in %), bass, length and density', () => {
+    const PERCENT = 100;                // app.json's "%": main.js sends volume / PERCENT
+    const settings = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).settings;
+    ['volume', 'bass', 'length', 'density'].forEach((key) => {
+        const s = settings.find((x) => x.key === key), scale = s.unit === '%' ? PERCENT : 1;
+        say('    ' + key + ': ' + s.steps.join(', ') + ' ' + s.unit + ', default ' + s.default + '; audiod takes ' + audiod.MESSAGES.config[key].join('..'));
+        assert.ok(s.steps.indexOf(s.default) >= 0, key + ': its default is one of its steps');
+        s.steps.forEach((v) => {
+            const m = CONFIG(true, { [key]: v / scale });
+            assert.deepStrictEqual(audiod.parseMessage(JSON.stringify(m)), m, key + ' ' + v);
+        });
+    });
 });
 
 test('Audiod: CarPlay playing: the pops go into its music ahead of SmartX; music before them or within the guard stays', () => {
@@ -1045,6 +1102,31 @@ test('Audiod: mixing logs every MIX_LOG_MS what CarPlay wrote, its lead on Smart
     say('    CarPlay again: ' + mixLines()[4]);
     assert.strictEqual(mixLines()[4], line({ wrote: LOOKS * BLOCK, level: AHEAD, reachable: LOOKS * BLOCK, late: 0, popped: 0, gap: STEP_MS }),
         'a new window: nothing from before it stopped');
+    d.close();
+});
+
+test('Audiod: a settings change reaches the pops playing at once, and the next ones start with it', () => {
+    const r = ringFile('audiod-settings'), clock = { now: 0 }, d = audiodOn(r.file, null, clock);
+    const changed = { length: 2, density: 0.5, bass: audiod.MESSAGES.config.bass[1] };
+    const of = (synth) => ({ length: synth.length, density: synth.density, bass: synth.bass });
+    d.message(CONFIG(true));
+    clock.now += AUDIOD.TICK_MS;
+    carplay(r, MIX_FRAMES, MUSIC);
+    d.tick();
+    const playing = d.synth;
+    d.message(CONFIG(true, changed));
+    say('    while it plays: ' + JSON.stringify(of(playing)));
+    assert.strictEqual(d.synth, playing, 'the same pops, not started anew');
+    assert.deepStrictEqual(of(playing), changed);
+    clock.now += AUDIOD.MUSIC_GONE_MS;
+    d.tick();
+    assert.strictEqual(d.synth, null, 'CarPlay stopped: no pops');
+    clock.now += AUDIOD.TICK_MS;
+    carplay(r, MIX_FRAMES, MUSIC);
+    d.tick();
+    say('    CarPlay again, new pops: ' + JSON.stringify(of(d.synth)));
+    assert.notStrictEqual(d.synth, playing);
+    assert.deepStrictEqual(of(d.synth), changed);
     d.close();
 });
 

@@ -41,7 +41,7 @@ mgu.run({
 
         function update() {
             link.send({ op: 'config', armed: armed(), volume: settings.get('volume') / PERCENT, length: settings.get('length'),
-                density: settings.get('density') });
+                density: settings.get('density'), bass: settings.get('bass') });
             route.want(overlayWanted({ armed: armed(), fallback: settings.get('fallback'), daemon }));
             show();
         }

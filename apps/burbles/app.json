@@ -2,13 +2,13 @@
   "id": "burbles",
   "title": "Burbles",
   "description": "Exhaust pops when you lift off in Sport or XtraBoost, over Active Sound Design: in the CarPlay music on every speaker, or on the centre speaker without it",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "vendor": "custom",
   "loggingId": "BURB",
   "iconGlyph": "engine",
   "autostart": true,
   "mguHmi": ["ID7"],
-  "requires": { "burbles-audiod": "0.1.0" },
+  "requires": { "burbles-audiod": "0.2.0" },
   "signals": {
     "de.bmw.infotainment.vehicle.CDS": {
       "statusEngineSpeed2": "rs"
@@ -41,9 +41,10 @@
     {"key": "enabled", "label": "Burbles", "type": "bool", "default": true},
     {"key": "activeIn", "label": "Pops in", "type": "choice", "default": "sport",
      "options": [["sport", "Sport and XtraBoost"], ["boost", "XtraBoost only"]]},
-    {"key": "volume", "label": "Volume", "type": "number", "unit": "%", "default": 75, "steps": [25, 50, 75, 100]},
-    {"key": "length", "label": "Burble length", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2]},
-    {"key": "density", "label": "Pops", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2]},
+    {"key": "volume", "label": "Volume", "type": "number", "unit": "%", "default": 100, "steps": [25, 50, 75, 100, 150, 200]},
+    {"key": "bass", "label": "Bass", "type": "number", "unit": "dB", "default": 6, "steps": [0, 3, 6, 9, 12]},
+    {"key": "length", "label": "Burble length", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2, 3]},
+    {"key": "density", "label": "Pops", "type": "number", "unit": "x", "default": 1, "steps": [0.5, 1, 1.5, 2, 3]},
     {"key": "fallback", "label": "No CarPlay music: centre speaker (lowers other audio)", "type": "bool", "default": true},
     {"key": "demo", "label": "Demo data", "type": "choice", "default": "off", "hidden": true, "options": [["off", "Never"]]}
   ]

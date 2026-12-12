@@ -4,8 +4,10 @@
  *
  * Downloads each SOURCES preview from Freesound (CC0 1.0 or CC BY 4.0) into dist/burbles-sources/ (once), decodes it
  * with ffmpeg to GRAIN_RATE mono, finds the pops in its listed time ranges (audio_check.js onsets) and keeps the ones
- * that stand out from what is around them (ISOLATION): each from just before its onset to where it fades below
- * END_DB or MAX_MS (a smaller pop right after stays in: the crackle's own texture), with short fades,
+ * that stand out from what is around them (its `isolation`: a pop's peak over the median of the PAST_MS before it; a
+ * dense crackle stands out less than a lone backfire): each from just before its onset to where it fades below
+ * END_DB or MAX_MS (a smaller pop right after stays in: the crackle's own texture; a louder one ends it, a grain of
+ * its own, so every grain is loudest at its onset and a lift-off pops at once), with short fades,
  * peak-normalised; a source's `keep` most isolated. A grain is big (a bang) when it is within BIG_DB of the loudest
  * its source kept.
  * Writes tools/burbles-audiod/grains.json and tools/burbles-audiod/NOTICE (the sources, CC BY's credit).
@@ -22,7 +24,6 @@ const NOTICE = path.join(TOOL_DIR, 'NOTICE');
 const DOWNLOADS = path.join(ROOT, 'dist', 'burbles-sources');
 
 const GRAIN_RATE = 24000;           // the car's cabin passes nothing near 12 kHz: half the size of 48 kHz
-const ISOLATION = 4;                // a pop's peak over the median of the PAST_MS before it (12 dB)
 const PAST_MS = 30;
 const PRE_MS = 2;
 const PEAK_SEARCH_MS = 10;
@@ -38,13 +39,17 @@ const HTTP_OK = 200;
 const FREESOUND = 'https://freesound.org/s/';
 
 const SOURCES = [
-    { id: 797835, author: 'modusmogulus', title: 'Car Antilag (No cleanup, 32float)', license: 'CC0 1.0',
-        preview: 'https://cdn.freesound.org/previews/797/797835_15956618-hq.mp3', ranges: [[0, 10.2]], keep: 16 },
     { id: 873008, author: 'klankbeeld', license: 'CC BY 4.0',
         title: 'car pass by - afterfire crackle-tune crackle map anti-lag street - Chr. Huygensweg ‘s-Hertogenbosch -Netherlands 1025 am 261002_00036',
-        preview: 'https://cdn.freesound.org/previews/873/873008_1648170-hq.mp3', ranges: [[3.8, 5.6]], keep: 12 },
+        preview: 'https://cdn.freesound.org/previews/873/873008_1648170-hq.mp3', ranges: [[3.5, 5.8]], isolation: 2, keep: 14 },
+    { id: 659548, author: 'EwanPenman11', title: 'Car driving past 12 (with revs)', license: 'CC0 1.0',
+        preview: 'https://cdn.freesound.org/previews/659/659548_13241413-hq.mp3', ranges: [[4, 5.5], [6.6, 7.1]], isolation: 2.5, keep: 16 },
+    { id: 828733, author: 'inspire153', title: 'Wildcards Drag Race 2025', license: 'CC0 1.0',
+        preview: 'https://cdn.freesound.org/previews/828/828733_16094772-hq.mp3', ranges: [[3.4, 6]], isolation: 3, keep: 9 },
+    { id: 675723, author: 'craigsmith', title: 'S41-25 Car backfires; reverberant.wav', license: 'CC0 1.0',
+        preview: 'https://cdn.freesound.org/previews/675/675723_2524442-hq.mp3', ranges: [[0, 7.9]], isolation: 10, keep: 5 },
     { id: 457733, author: 'Jonas_Jocys', title: 'Audi R8 Idling Reving Backfire.wav', license: 'CC BY 4.0',
-        preview: 'https://cdn.freesound.org/previews/457/457733_1900571-hq.mp3', ranges: [[2.7, 3.4], [5.8, 6.4], [27.4, 28], [59.4, 88]], keep: 20 },
+        preview: 'https://cdn.freesound.org/previews/457/457733_1900571-hq.mp3', ranges: [[2.7, 3.4], [5.8, 6.4], [27.4, 28], [59.4, 88]], isolation: 4, keep: 12 },
 ];
 const LICENSE_URL = { 'CC0 1.0': 'https://creativecommons.org/publicdomain/zero/1.0/', 'CC BY 4.0': 'https://creativecommons.org/licenses/by/4.0/' };
 
@@ -63,21 +68,27 @@ function download(url, file) {
 const ms = (n) => Math.round(n * GRAIN_RATE / MS_PER_S);
 const median = (a) => a.slice().sort((p, q) => p - q)[Math.floor(a.length / 2)];
 
-/** The pops of x in [from, to) s: { at (s), isolation, samples, peak }. */
-function pops(x, from, to) {
+/** The pops of x in [from, to) s that stand isolation times over what is before them: { at (s), isolation, samples, peak }. */
+function pops(x, from, to, isolation) {
     const part = x.subarray(Math.round(from * GRAIN_RATE), Math.round(to * GRAIN_RATE));
     const e = envelope(part, GRAIN_RATE), env = e.env, hop = e.hop;
     const found = onsets(part, GRAIN_RATE);
-    return found.map((at) => {
+    const peaks = found.map((at) => {
         const i = at / hop;
         let peak = i;
         for (let k = i; k < Math.min(env.length, i + PEAK_SEARCH_MS); k++) if (env[k] > env[peak]) peak = k;
+        return peak;
+    });
+    return found.map((at, n) => {
+        const i = at / hop, peak = peaks[n];
+        const louder = found.find((later, m) => m > n && env[peaks[m]] > env[peak]);
+        const stop = louder === undefined ? env.length : louder / hop - PRE_MS;
         const before = env.slice(Math.max(0, i - PAST_MS), i);
         let end = peak;
-        while (end < env.length && end - i < MAX_MS && env[end] > env[peak] * Math.pow(10, END_DB / 20)) end++;
+        while (end < stop && end - i < MAX_MS && env[end] > env[peak] * Math.pow(10, END_DB / 20)) end++;
         const samples = Float32Array.from(part.subarray(Math.max(0, at - ms(PRE_MS)), end * hop));
         return { at: from + at / GRAIN_RATE, isolation: before.length ? env[peak] / median(before) : 0, samples, peak: env[peak] };
-    }).filter((p) => p.isolation >= ISOLATION && p.samples.length >= ms(MIN_MS));
+    }).filter((p) => p.isolation >= isolation && p.samples.length >= ms(MIN_MS));
 }
 
 function shape(samples) {
@@ -101,7 +112,7 @@ function shape(samples) {
         const file = path.join(DOWNLOADS, s.id + '.mp3');
         if (!fs.existsSync(file)) await download(s.preview, file);
         const x = decode(file, GRAIN_RATE);
-        const found = [].concat.apply([], s.ranges.map((r) => pops(x, r[0], r[1])));
+        const found = [].concat.apply([], s.ranges.map((r) => pops(x, r[0], r[1], s.isolation)));
         const kept = found.sort((a, b) => b.isolation - a.isolation).slice(0, s.keep).sort((a, b) => a.at - b.at);
         const loudest = kept.reduce((m, p) => Math.max(m, p.peak), 0);
         kept.forEach((p) => grains.push({ source: s.id, at: Number(p.at.toFixed(3)), big: p.peak >= loudest * Math.pow(10, BIG_DB / 20), pcm: shape(p.samples) }));

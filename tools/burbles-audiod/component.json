@@ -1,7 +1,7 @@
 {
   "id": "burbles-audiod",
   "kind": "tool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Burbles Audio",
   "description": "Plays Burbles' exhaust pops on the car's speakers: added into CarPlay's music, or on the announcement channel while no CarPlay music plays",
   "mguHmi": ["ID7"],

@@ -9,7 +9,8 @@
  *                                                     CarPlay plays no music and the app has the channel connected
  *
  * App -> daemon, a JSON object a line (MESSAGES):
- *   { op: 'config', armed, volume, length, density }    armed: the drive mode and the settings let it pop
+ *   { op: 'config', armed, volume, length, density, bass }    armed: the drive mode and the settings let it pop;
+ *                                                       volume above 1 presses the pops into full scale (soft knee)
  *   { op: 'start', rpm, strength } | { op: 'rpm', rpm } | { op: 'stop' }    overrun.js' events
  *   { op: 'overlay', connected }                        the app's AudioManager connection of the overlay channel
  * Daemon -> app, on every change: { op: 'status', music, output, error }: music: CarPlay is playing; output: one of
@@ -23,7 +24,7 @@ const net = require('net');
 const path = require('path');
 const { BurbleSynth } = require('./burble_synth');
 const { loadGrains } = require('./grains');
-const { Ring, RingError, FULL_SCALE } = require('./ring');
+const { Ring, RingError, mixSample } = require('./ring');
 
 const AUDIOD = {
     SOCKET: '/run/burbles-audiod/audiod.sock',
@@ -42,8 +43,10 @@ const AUDIOD = {
 const OUTPUT = { MIX: 'mix', OVERLAY: 'overlay', NONE: 'none' };
 const BOOLEAN = 'boolean';
 const MAX_RPM = 10000;
+const MAX_VOLUME = 2;
+const MAX_BASS_DB = 12;
 const MESSAGES = {
-    config: { armed: BOOLEAN, volume: [0, 1], length: [0.1, 10], density: [0, 10] },
+    config: { armed: BOOLEAN, volume: [0, MAX_VOLUME], length: [0.1, 10], density: [0, 10], bass: [0, MAX_BASS_DB] },
     start: { rpm: [0, MAX_RPM], strength: [0, 1] },
     rpm: { rpm: [0, MAX_RPM] },
     stop: {},
@@ -80,10 +83,10 @@ const silent = (samples) => samples.every((v) => v === 0);
 /** What reached CarPlay's music since now, frames and ms: logged every AUDIOD.MIX_LOG_MS while mixing. */
 const newMixLog = (now) => ({ since: now, lookedAt: now, gap: 0, levelMin: Infinity, levelMax: 0, wrote: 0, reachable: 0, late: 0, popped: 0 });
 
-/** samples (-1..1) times volume as S16LE. */
+/** samples (-1..1) times volume as S16LE, bent into full scale above ring.js' KNEE as in CarPlay's music. */
 function s16(samples, volume) {
     const b = Buffer.alloc(samples.length * S16_BYTES);
-    for (let i = 0; i < samples.length; i++) b.writeInt16LE(Math.round(samples[i] * volume * FULL_SCALE), i * S16_BYTES);
+    for (let i = 0; i < samples.length; i++) b.writeInt16LE(mixSample(0, samples[i] * volume), i * S16_BYTES);
     return b;
 }
 
@@ -121,7 +124,7 @@ class Audiod {
     /** o = { ringFile, player: [program, ...args], grains, log(text), now() -> ms } */
     constructor(o) {
         this.o = o;
-        this.config = { armed: false, volume: 1, length: 1, density: 1 };
+        this.config = { armed: false, volume: 1, length: 1, density: 1, bass: 0 };
         this.overlay = false;
         this.ring = null;
         this.ringTriedAt = -Infinity;
@@ -148,8 +151,8 @@ class Audiod {
     /** A message from parseMessage. */
     message(m) {
         if (m.op === 'config') {
-            this.config = { armed: m.armed, volume: m.volume, length: m.length, density: m.density };
-            if (this.synth) Object.assign(this.synth, { length: m.length, density: m.density });
+            this.config = { armed: m.armed, volume: m.volume, length: m.length, density: m.density, bass: m.bass };
+            if (this.synth) Object.assign(this.synth, { length: m.length, density: m.density, bass: m.bass });
             if (m.armed && !this.timer) this.timer = setInterval(() => this.tick(), AUDIOD.TICK_MS);
             if (!m.armed && this.timer) this._stopTimer();
         } else if (m.op === 'overlay') this.overlay = m.connected;
@@ -162,7 +165,7 @@ class Audiod {
     /** The app went away: nothing it asked for stays on. */
     reset() {
         this.message({ op: 'overlay', connected: false });
-        this.message({ op: 'config', armed: false, volume: this.config.volume, length: this.config.length, density: this.config.density });
+        this.message(Object.assign({ op: 'config' }, this.config, { armed: false }));
     }
 
     tick() {
@@ -284,7 +287,7 @@ class Audiod {
         this.output = output;
         this.mixLog = output === OUTPUT.MIX ? newMixLog(this.o.now()) : null;
         this.synth = output === OUTPUT.NONE ? null : new BurbleSynth({ rate: output === OUTPUT.MIX ? AUDIOD.MIX_RATE : AUDIOD.OVERLAY_RATE,
-            seed: this.o.now(), length: this.config.length, density: this.config.density, grains: this.o.grains });
+            seed: this.o.now(), length: this.config.length, density: this.config.density, bass: this.config.bass, grains: this.o.grains });
         if (output === OUTPUT.OVERLAY) {
             this.playerError = null;
             // the announcement channel is mono: the left ear's pops

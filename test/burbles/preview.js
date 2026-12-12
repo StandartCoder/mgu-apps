@@ -5,7 +5,7 @@
  * Writes 48 kHz stereo WAVs to dist/burbles-preview/:
  *   real-outside-<id>.wav   a REFERENCES recording as recorded (make_grains.js downloads them to dist/burbles-sources/)
  *   real-inside-<id>.wav    the same through burble_synth.js' Cabin and Diffusers: a real car's pops from inside
- *   fake-<lift-off>.wav     single lift-offs at a few rpm
+ *   fake-<lift-off>.wav     single lift-offs at a few rpm, at the app's default settings (app.json)
  *   fake-drive.wav          a scripted drive (pulls, a gearshift, lift-offs, a gentle roll-off that must stay quiet)
  *                           run through overrun.js into burble_synth.js the way the app does, a car sample every
  *                           SAMPLE_MS
@@ -26,6 +26,8 @@ const { onsets, bandShares, decode, BANDS } = require('./audio_check');
 const OUT = path.join(ROOT, 'dist', 'burbles-preview');
 const DOWNLOADS = path.join(ROOT, 'dist', 'burbles-sources');
 const GRAINS = loadGrains(JSON.parse(fs.readFileSync(path.join(TOOL_DIR, 'grains.json'), 'utf8')));
+const SETTINGS = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8')).settings;
+const DEFAULT = (key) => SETTINGS.find((s) => s.key === key).default;
 const RATE = 48000;
 const SEED = 7;
 const SAMPLE_MS = 20;
@@ -38,8 +40,9 @@ const GAP_PERCENTILE = 0.9;
 
 /** Real pops: [from, to] s of a recording that make_grains.js cut grains from. */
 const REFERENCES = [
-    { id: 797835, what: 'anti-lag, close', from: 0, to: 10.2 },
-    { id: 873008, what: 'crackle tune, passing by', from: 3.8, to: 5.6 },
+    { id: 873008, what: 'crackle tune, passing by', from: 3.5, to: 5.8 },
+    { id: 659548, what: 'exhaust bangs, passing by', from: 4, to: 5.5 },
+    { id: 828733, what: 'drag race exhaust pops', from: 3.4, to: 6 },
     { id: 457733, what: 'Audi R8 backfires', from: 59.4, to: 88 },
 ];
 
@@ -92,9 +95,9 @@ function report(name, left, right, inside) {
     wav(path.join(OUT, name + '.wav'), left, right);
 }
 
-/** A recording as the cabin lets it in: Cabin, then each channel's Diffuser, peak at SYNTH.GAIN. */
+/** A recording as a real car's cabin lets it in (no bass added): Cabin, then each channel's Diffuser, peak at SYNTH.GAIN. */
 function inside(x) {
-    const cabin = new Cabin(RATE), l = new Diffuser(SYNTH.LEFT_MS, RATE), r = new Diffuser(SYNTH.RIGHT_MS, RATE);
+    const cabin = new Cabin(RATE, 0), l = new Diffuser(SYNTH.LEFT_MS, RATE), r = new Diffuser(SYNTH.RIGHT_MS, RATE);
     const through = Float32Array.from(x, (v) => cabin.process(v));
     const left = Float32Array.from(through, (v) => l.process(v)), right = Float32Array.from(through, (v) => r.process(v));
     const peak = left.reduce((m, s) => Math.max(m, Math.abs(s)), 0);
@@ -103,7 +106,7 @@ function inside(x) {
 
 /** Renders in SAMPLE_MS blocks, calling each(synth, tMs) before each block. */
 function run(totalMs, each) {
-    const synth = new BurbleSynth({ rate: RATE, seed: SEED, length: 1, density: 1, grains: GRAINS });
+    const synth = new BurbleSynth({ rate: RATE, seed: SEED, length: DEFAULT('length'), density: DEFAULT('density'), bass: DEFAULT('bass'), grains: GRAINS });
     const block = RATE * SAMPLE_MS / MS_PER_S, n = Math.ceil(totalMs / SAMPLE_MS) * block;
     const left = new Float32Array(n), right = new Float32Array(n);
     for (let at = 0, t = 0; at < n; at += block, t += SAMPLE_MS) {
